@@ -139,6 +139,23 @@ dsh plugin --profile web add github:HelmsmanOfDesire/dsh-countdown
 
 安装走 **预编译 tarball**，不需要本地编译环境。
 
+### v1.0.1：修复 DSH 0.3.0 下「面板看得见但点不动」
+
+DSH 0.3.0 起，Windows 窗口顶部新增了一条 `-webkit-app-region: drag` 的标题栏拖拽区
+（框架源码：`[data-windows-titlebar] .frame:before { -webkit-app-region: drag; inset: 0 0 auto }`）。
+
+该区域内**所有鼠标事件会被 Electron 系统接管，网页完全收不到** ——
+表现为面板正常渲染、倒计时正常走，但点击、拖拽、hover 全部无响应，控制台也无任何报错。
+`pointer-events` 对此无效，因为这是系统级窗口行为。
+
+v1.0.1 的处理：
+
+- 定位时读取框架自己发布的 `--dsh-frame-overlay-top`（标题栏高度 + 20px）作为顶部安全偏移；
+- **已保存的面板位置也会被夹到安全区之外**，因此从 0.2.x 升上来的用户不需要手动拖回面板；
+- 面板额外声明 `-webkit-app-region: no-drag` 作为双保险。
+
+如果你在 0.3.0 上装的是 v1.0.0，升级到 v1.0.1 即可恢复点击。
+
 ---
 
 ## 常见问题

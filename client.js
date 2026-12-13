@@ -241,6 +241,52 @@
        * @param {number} height 面板高度
        * @returns {{x:number, y:number}}
        */
+      /*
+       * 顶部安全偏移（DSH 0.3.0+ 必须）。
+       *
+       * 0.3.0 新增了 Windows 标题栏拖拽区：
+       *   [data-windows-titlebar] .frame:before {
+       *     height: var(--dsh-windows-titlebar-height);
+       *     -webkit-app-region: drag; position:absolute; inset:0 0 auto;
+       *   }
+       * 该伪元素横向铺满、贴在窗口最顶部，`-webkit-app-region: drag` 会把区域内
+       * 的鼠标事件全部交给 Electron 做窗口拖动，**面板上的一切点击都不再送达**。
+       *
+       * 现象：面板能渲染、倒计时正常走，但按钮点不动、拖不动 —— 就是这个原因。
+       *
+       * 框架自己也为此发布了 `--dsh-frame-overlay-top`（= 标题栏高度 + 20px），
+       * 优先读它；读不到就退回标题栏高度；再读不到给 44px 保守值（覆盖 0.3.0
+       * 之前的版本，那时没有拖拽区，多让出 44px 也无副作用）。
+       *
+       * @returns {number} 面板顶边允许的最小 y（px）
+       */
+      function resolveTopInset() {
+        try {
+          const probe = window.document.createElement('div')
+          probe.style.position = 'absolute'
+          probe.style.visibility = 'hidden'
+          probe.style.pointerEvents = 'none'
+          window.document.body.appendChild(probe)
+
+          const read = (name) => {
+            probe.style.top = `var(${name})`
+            const value = window.getComputedStyle(probe).top
+            const px = Number.parseFloat(value)
+            return Number.isFinite(px) && px > 0 ? px : 0
+          }
+          const overlayTop = read('--dsh-frame-overlay-top')
+          const titlebar = read('--dsh-windows-titlebar-height')
+          probe.remove()
+
+          if (overlayTop > 0) return overlayTop
+          if (titlebar > 0) return titlebar + 20
+          return 44
+        } catch (error) {
+          console.warn('[workday-lantern] 读取顶部安全偏移失败，使用 44px', error)
+          return 44
+        }
+      }
+
       function resolveDefaultPosition(width, height) {
         const margin = 16
         let area = null
@@ -258,9 +304,13 @@
         const top = area ? area.top : 0
         const areaWidth = area ? area.width : window.innerWidth
         const areaHeight = area ? area.height : window.innerHeight
+        // 顶部让出标题栏拖拽区，否则默认位置会落进 -webkit-app-region:drag 区域
+        const topInset = resolveTopInset()
+        const usableTop = Math.max(top, topInset)
+        const usableHeight = Math.max(MIN_H, areaHeight - (usableTop - top))
         return {
           x: Math.round(left + areaWidth - width - margin),
-          y: Math.round(top + Math.max(0, (areaHeight - height) / 2)),
+          y: Math.round(usableTop + Math.max(0, (usableHeight - height) / 2)),
         }
       }
 
@@ -279,28 +329,32 @@
        */
       function resolveStageArea() {
         const margin = 8
+        // 全屏也要让出标题栏拖拽区，否则全屏后整条顶边点不动
+        const topInset = resolveTopInset()
         try {
           const header = window.document.querySelector('header')
           const host = header ? header.parentElement : null
           if (host) {
             const rect = host.getBoundingClientRect()
             if (rect.width > 160 && rect.height > 120) {
+              const top = Math.round(Math.max(rect.top + margin, topInset))
               return {
                 left: Math.round(rect.left + margin),
-                top: Math.round(rect.top + margin),
+                top,
                 width: Math.max(MIN_W, Math.round(rect.width - margin * 2)),
-                height: Math.max(MIN_H, Math.round(rect.height - margin * 2)),
+                height: Math.max(MIN_H, Math.round(rect.bottom - margin - top)),
               }
             }
           }
         } catch (error) {
           console.warn('[workday-lantern] 读取主内容区失败，全屏退回整个窗口', error)
         }
+        const top = Math.round(Math.max(margin, topInset))
         return {
           left: margin,
-          top: margin,
+          top,
           width: Math.max(MIN_W, window.innerWidth - margin * 2),
-          height: Math.max(MIN_H, window.innerHeight - margin * 2),
+          height: Math.max(MIN_H, window.innerHeight - margin - top),
         }
       }
 
@@ -322,7 +376,10 @@
 .wdl-panel:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:0;
   background:radial-gradient(55% 70% at 10% 4%,rgba(255,150,90,.16),transparent 70%),
              radial-gradient(45% 55% at 92% 98%,rgba(255,210,120,.10),transparent 70%)}
-.wdl-panel.wdl-floating{position:fixed;z-index:60}
+.wdl-panel.wdl-floating{position:fixed;z-index:60;
+  /* DSH 0.3.0+ 窗口顶部有 -webkit-app-region:drag 拖拽区，会吞掉区内所有点击。
+     面板必须显式声明 no-drag，否则即使位置下移、拖动面板本身仍会把窗口拖走。 */
+  -webkit-app-region:no-drag}
 .wdl-panel.wdl-mini{height:auto;min-height:calc(30px*var(--wdl-scale))}
 .wdl-panel.wdl-mini .wdl-resize{display:none}
 .wdl-panel.wdl-max{box-shadow:0 20px 48px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,225,180,.16)}
@@ -1195,7 +1252,9 @@
               const maxX = Math.max(4, window.innerWidth - limitW - 4)
               const maxY = Math.max(4, window.innerHeight - limitH - 4)
               const x = clamp(event.clientX - dragRef.current.dx, 4, maxX)
-              const y = clamp(event.clientY - dragRef.current.dy, 4, maxY)
+              // 上界用顶部安全偏移而非 4：拖进标题栏 drag 区后面板就会点不动
+              const minY = Math.min(resolveTopInset(), maxY)
+              const y = clamp(event.clientY - dragRef.current.dy, minY, maxY)
               // 拖动中同步写 ref：mouseup 时无重渲染，读不到最新 layout 就会存旧值
               setLayout((prev) => {
                 const next = { ...prev, x, y }
@@ -1349,7 +1408,14 @@
         const defaultPosition = resolveDefaultPosition(effectiveW, panelHeight)
         const floating = true
         const positionX = stage ? stage.left : (layout.x === null ? defaultPosition.x : layout.x)
-        const positionY = stage ? stage.top : (layout.y === null ? defaultPosition.y : layout.y)
+        /*
+         * 已保存的 y 也要夹到拖拽区之外。
+         * 原因：0.2.x 时代用户把面板拖到顶部是合法的，升级 0.3.0 后那个位置
+         * 正好被标题栏 drag 区覆盖 —— 不夹的话，老用户的面板会永远点不动，
+         * 而面板本身还看得见、倒计时还在走，极难自行排查。
+         */
+        const rawY = stage ? stage.top : (layout.y === null ? defaultPosition.y : layout.y)
+        const positionY = Math.round(Math.max(rawY, resolveTopInset()))
 
         const style = {
           '--wdl-scale': scale.toFixed(3),
